@@ -254,7 +254,6 @@ def main() -> None:
                 max_iter=args.max_iter,
                 class_weight="balanced",
                 solver="lbfgs",
-                multi_class="auto",
             ),
         ))
         pipe = Pipeline(steps)

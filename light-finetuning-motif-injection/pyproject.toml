@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dnabert2-motif"
+version = "0.3.0"
+description = "Light fine-tuning of DNABERT-2 followed by paired motif injection on held-out DNA sequences"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.24", "scikit-learn>=1.3", "scipy>=1.10", "matplotlib>=3.7"]
+
+[project.optional-dependencies]
+model = ["torch>=2.6,<3", "transformers==4.44.2", "safetensors>=0.4.5", "einops>=0.7"]
+
+[project.urls]
+Repository = "https://github.com/FatirQureshi/Foundation-Model-Tools"
+Documentation = "https://github.com/FatirQureshi/Foundation-Model-Tools/tree/main/light-finetuning-motif-injection"
+
+[project.scripts]
+dnabert2-motif = "dnabert2_motif.cli:main"
+
+[tool.setuptools]
+packages = ["dnabert2_motif"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"

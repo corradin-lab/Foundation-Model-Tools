@@ -1,9 +1,39 @@
+# Foundation Model Tools
+
+## Light fine-tuning and motif injection
+
+[Run the DNABERT-2 workflow](light-finetuning-motif-injection/README.md) to fine-tune a sequence classifier for **one epoch**, evaluate it on held-out DNA and measure how motif substitutions change its predictions.
+
+Supply your own two BED files, matching genome FASTA and motif table. You can also start with two FASTA files of extracted sequences. The application keeps the training and test sets separate and evaluates each motif on the same held-out sequences. It includes no study data.
+
+### Quick start
+
+Run from the repository root in a fresh Python 3.10+ environment. Set `DATA` to your input folder. The tab-separated motif file needs columns named `MotifSequence` and `Motif`.
+
+```bash
+python -m pip install './light-finetuning-motif-injection[model]'
+DATA=/path/to/my/inputs
+dnabert2-motif run \
+    --group-a "$DATA/group_a.bed" --group-b "$DATA/group_b.bed" \
+    --reference "$DATA/reference.fa" --genome-build hg38 \
+    --epochs 1 --motifs "$DATA/motifs.tsv" \
+    --out ../motif-study
+```
+
+Open the printed `report.html` path to see the original ROC and precision–recall curves, changes in predicted probability, directional flip rates and the change in AUROC for each motif. Use `--baselines` to add frozen DNABERT-2 and 4-mer logistic regression. To test additional motifs with the same fitted classifier, use `dnabert2-motif inject`.
+
+Defaults require 11,150 eligible sequences per group. The [workflow guide](light-finetuning-motif-injection/README.md) covers smaller studies, 25 training draws, SLURM jobs and a synthetic example.
+
+## Original scripts
+
+The following sections describe the separate installation and usage of the original scripts.
+
 ## Installation
  
 ### 1. Clone this repository
  
 ```bash
-git clone https://github.com/your-org/Foundation-Model-Tools.git
+git clone https://github.com/FatirQureshi/Foundation-Model-Tools.git
 cd Foundation-Model-Tools
 ```
  

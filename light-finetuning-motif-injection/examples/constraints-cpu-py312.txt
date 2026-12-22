@@ -1,0 +1,9 @@
+numpy==2.3.5
+scikit-learn==1.8.0
+matplotlib==3.10.8
+transformers==4.44.2
+tokenizers==0.19.1
+torch==2.6.0
+einops==0.8.2
+safetensors==0.8.0
+scipy==1.17.0
