@@ -1,317 +1,421 @@
 # Foundation Model Tools
 
-## Light fine-tuning and motif injection
+A collection of computational tools for working with genomic foundation models, benchmarking DNA sequence classification, and investigating model predictions through *in silico* sequence perturbations. The toolkit supports both independent analyses with existing models and end-to-end workflows using user-defined genomic regions.
 
-[Run the DNABERT-2 workflow](light-finetuning-motif-injection/README.md) to fine-tune a sequence classifier for **one epoch**, evaluate it on held-out DNA and measure how motif substitutions change its predictions.
+The repository is inspired by applications to regulatory variation and disease-associated epigenetic changes. Its tools can be used with other genomic sequence classification problems. No study-specific BED files, reference genomes or trained task-specific checkpoints are distributed.
 
-Supply your own two BED files, matching genome FASTA and motif table. You can also start with two FASTA files of extracted sequences. The application keeps the training and test sets separate and evaluates each motif on the same held-out sequences. It includes no study data.
+## Tools at a glance
 
-### Quick start
+| Tool | Application |
+| --- | --- |
+| [DNABERT-2](https://github.com/MAGICS-LAB/DNABERT_2) | Pretrained sequence embeddings, full fine-tuning and parameter-efficient adaptation |
+| [`run_motif_injection.py`](run_motif_injection.py) | Motif substitutions and directional prediction flips using an existing trained classifier |
+| [`run_logistic_baseline.py`](run_logistic_baseline.py) | Sequence classification using k-mer frequencies and GC content |
+| [`log_eval_results.py`](log_eval_results.py) | Evaluation metrics and run metadata across experiments |
+| [Light fine-tuning and motif injection](light-finetuning-motif-injection/README.md) | Direct training and perturbation from user-supplied BED or FASTA groups, with held-out benchmarking |
 
-Run from the repository root in a fresh Python 3.10+ environment. Set `DATA` to your input folder. The tab-separated motif file needs columns named `MotifSequence` and `Motif`.
-
-```bash
-python -m pip install './light-finetuning-motif-injection[model]'
-DATA=/path/to/my/inputs
-dnabert2-motif run \
-    --group-a "$DATA/group_a.bed" --group-b "$DATA/group_b.bed" \
-    --reference "$DATA/reference.fa" --genome-build hg38 \
-    --epochs 1 --motifs "$DATA/motifs.tsv" \
-    --out ../motif-study
-```
-
-Open the printed `report.html` path to see the original ROC and precision–recall curves, changes in predicted probability, directional flip rates and the change in AUROC for each motif. Use `--baselines` to add frozen DNABERT-2 and 4-mer logistic regression. To test additional motifs with the same fitted classifier, use `dnabert2-motif inject`.
-
-Defaults require 11,150 eligible sequences per group. The [workflow guide](light-finetuning-motif-injection/README.md) covers smaller studies, 25 training draws, SLURM jobs and a synthetic example.
-
-## Original scripts
-
-The following sections describe the separate installation and usage of the original scripts.
+Each tool can be used independently as appropriate. The integrated workflow additionally automates sequence preparation, training, evaluation and motif perturbation.
 
 ## Installation
- 
-### 1. Clone this repository
- 
+
+Use Python 3.10 or newer in a dedicated environment. A compatible CUDA-enabled PyTorch installation is recommended for fine-tuning on an NVIDIA GPU.
+
 ```bash
 git clone https://github.com/FatirQureshi/Foundation-Model-Tools.git
 cd Foundation-Model-Tools
+
+python3 -m venv "$HOME/.venvs/foundation-model-tools"
+source "$HOME/.venvs/foundation-model-tools/bin/activate"
+python -m pip install --upgrade pip
+python -m pip install 'torch>=2.6,<3' 'transformers==4.44.2' einops safetensors
+python -m pip install numpy pandas scikit-learn tqdm
+
+python run_motif_injection.py --help
 ```
- 
-### 2. Clone DNABERT-2
- 
-```bash
-git clone https://github.com/MAGICS-LAB/DNABERT_2.git
-```
- 
-### 3. Create and activate a conda environment
- 
-```bash
-conda create -n dna python=3.8
-conda activate dna
-```
- 
-### 4. (Optional) Install Flash Attention via Triton
- 
-Flash Attention can significantly speed up training on compatible GPUs. Skip if not needed.
- 
-```bash
-git clone https://github.com/openai/triton.git
-cd triton/python
-pip install cmake       # build-time dependency
-pip install -e .
-cd ../..
-```
- 
-### 5. Install required packages
- 
-```bash
-python3 -m pip install -r requirements.txt
-```
- 
-A minimal `requirements.txt` for all scripts in this repository:
- 
-```
-torch>=2.0
-transformers>=4.38
-peft>=0.9
-scikit-learn>=1.3
-pandas>=2.0
-numpy>=1.24
-tqdm
-```
- 
-### 6. Verify the installation
- 
+
+For GPU execution, install the PyTorch build appropriate for your hardware before installing the remaining dependencies. CPU execution is also supported, though slower.
+
+The tools can use the pretrained [DNABERT-2-117M checkpoint](https://huggingface.co/zhihan1996/DNABERT-2-117M/tree/7bce263b15377fc15361f52cfab88f8b586abda0) on first use. The model uses custom code loaded with `trust_remote_code=True`. Review the model code before execution. On computing clusters, make the model cache accessible to your compute nodes.
+
+## Working with DNABERT-2
+
+DNABERT-2 is a pretrained genomic foundation model that uses byte-pair encoding (BPE) to represent DNA sequences. It can be used to extract fixed-dimensional embeddings or adapted to downstream sequence classification.
+
+### Extract pretrained embeddings
+
+The following example loads the pretrained backbone and mean-pools the sequence embeddings. Use the same pinned revision and approved model code as in the integrated workflow.
+
 ```python
 import torch
-from transformers import AutoTokenizer, AutoModel
- 
-tokenizer = AutoTokenizer.from_pretrained(
-    "zhihan1996/DNABERT-2-117M", trust_remote_code=True
-)
-model = AutoModel.from_pretrained(
-    "zhihan1996/DNABERT-2-117M", trust_remote_code=True
-)
- 
-dna = "ACGTAGCATCGGATCTATCTATCGACACTTGGTTATCGATCTACGAGCATCTCGTTAGC"
-inputs = tokenizer(dna, return_tensors="pt")["input_ids"]
-hidden_states = model(inputs)[0]
-embedding_mean = torch.mean(hidden_states[0], dim=0)
-print(f"Embedding shape: {embedding_mean.shape}")  # torch.Size([768])
-```
- 
-> The pre-trained weights are hosted on HuggingFace as [`zhihan1996/DNABERT-2-117M`](https://huggingface.co/zhihan1996/DNABERT-2-117M) and downloaded automatically on first use.
- 
+from transformers import AutoTokenizer, AutoModel, BertConfig
 
- 
-## Fine-Tuning with DNABERT-2
- 
-### Data Format
- 
-Place `train.csv`, `dev.csv`, and `test.csv` in a single directory. Each file requires a header row.
- 
-**Single sequence classification** (2 columns):
- 
+model_id = "zhihan1996/DNABERT-2-117M"
+revision = "7bce263b15377fc15361f52cfab88f8b586abda0"
+
+tokenizer = AutoTokenizer.from_pretrained(
+    model_id, revision=revision, trust_remote_code=True
+)
+config = BertConfig.from_pretrained(model_id, revision=revision)
+model = AutoModel.from_pretrained(
+    model_id, config=config, revision=revision, trust_remote_code=True
+).eval()
+
+dna = "ACGTAGCATCGGATCTATCTATCGACACTTGGTTATCGATCTACGAGCATCTCGTTAGC"
+inputs = tokenizer(dna, return_tensors="pt")
+with torch.no_grad():
+    hidden_states = model(
+        input_ids=inputs["input_ids"], attention_mask=inputs["attention_mask"]
+    )[0]
+    embedding_mean = hidden_states[0].mean(dim=0)
+
+print(embedding_mean.shape)
 ```
+
+### Full fine-tuning with the upstream training script
+
+For users who prefer the original DNABERT-2 implementation, the upstream repository provides its own training code in `finetune/train.py`. Clone it separately and follow its installation instructions in a dedicated environment compatible with that checkout.
+
+```bash
+git clone https://github.com/MAGICS-LAB/DNABERT_2.git
+python DNABERT_2/finetune/train.py --help
+```
+
+The original workflow can start from pre-extracted sequences with headered `train.csv`, `dev.csv` and `test.csv` files in one directory.
+
+For single-sequence classification:
+
+```csv
 sequence,label
-ACGTACGTACGT...,0
-TGCATGCATGCA...,1
+ACGTACGTACGT,0
+TGCATGCATGCA,1
 ```
- 
-**Sequence-pair classification** (3 columns):
- 
-```
+
+For upstream versions supporting sequence-pair classification:
+
+```csv
 sequence1,sequence2,label
-ACGT...,TGCA...,0
+ACGTACGT,TGCATGCA,0
 ```
- 
-Labels must be integers starting from `0`.
- 
-### SLURM Job Submission
- 
-Edit the configuration variables at the top of `slurm_finetune.sh` to match your cluster and data paths, then submit with:
- 
+
+Labels are integer class indices starting at 0. Keep the held-out test data distinct from training and validation.
+
+An example of the original longer fine-tuning configuration is shown below. Run it from the directory containing the upstream clone in the compatible upstream environment. The parameters are version-dependent, so confirm the available flags with that checkout's help output before submission.
+
 ```bash
-sbatch slurm_finetune.sh
+DATA_PATH=/path/to/csv_splits
+OUTPUT_DIR=/path/to/results/dnabert2
+MAX_LENGTH=512
+
+python DNABERT_2/finetune/train.py \
+    --model_name_or_path zhihan1996/DNABERT-2-117M \
+    --data_path "$DATA_PATH" \
+    --kmer -1 \
+    --model_max_length "$MAX_LENGTH" \
+    --per_device_train_batch_size 8 \
+    --per_device_eval_batch_size 16 \
+    --gradient_accumulation_steps 1 \
+    --learning_rate 3e-5 \
+    --num_train_epochs 25 \
+    --fp16 \
+    --evaluation_strategy steps \
+    --save_steps 200 \
+    --eval_steps 200 \
+    --warmup_steps 50 \
+    --run_name DNABERT2_run1 \
+    --output_dir "$OUTPUT_DIR"
 ```
- 
-Key configuration variables:
- 
-| Variable | Description | Default |
-|---|---|---|
-| `DATA_PATH` | Directory containing your CSV splits | `./sample_data` |
-| `MAX_LENGTH` | Max token length — set to `0.25 × sequence length` | `50` |
-| `LR` | Learning rate | `3e-5` |
-| `--partition` | SLURM partition name | `nvidia-L40S-20` |
-| `--cpus-per-task` | CPU thread count | `8` |
-| `--mem` | Memory request | `62gb` |
-| `--gres=gpu:1` | Number of GPUs | `1` |
- 
-After training, `log_eval_results.py` is called automatically to append metrics to the summary CSV.
- 
-### Key Training Parameters
- 
-| Argument | Value | Description |
-|---|---|---|
-| `--model_name_or_path` | `zhihan1996/DNABERT-2-117M` | Pre-trained model checkpoint |
-| `--kmer` | `-1` | Disables legacy k-mer tokenization (use BPE) |
-| `--model_max_length` | `50` | Max token sequence length |
-| `--per_device_train_batch_size` | `8` | Training batch size per GPU |
-| `--per_device_eval_batch_size` | `16` | Evaluation batch size per GPU |
-| `--learning_rate` | `3e-5` | AdamW optimizer learning rate |
-| `--num_train_epochs` | `25` | Total training epochs |
-| `--fp16` | `True` | Mixed-precision (FP16) training |
-| `--save_steps` | `200` | Checkpoint save frequency (steps) |
-| `--eval_steps` | `200` | Evaluation frequency (steps) |
-| `--warmup_steps` | `50` | Linear warmup steps |
-| `--output_dir` | `output/dnabert2` | Checkpoint and results directory |
- 
----
- 
-## Model & Training Details
- 
-### LoRA Support
- 
-`train.py` supports LoRA (Low-Rank Adaptation) for parameter-efficient fine-tuning — useful when GPU memory is limited or datasets are small. Add these flags to your training command:
- 
+
+| Setting | Original example |
+| --- | --- |
+| Tokenization | BPE (`--kmer -1`) |
+| Learning rate | 3e-5 |
+| Training epochs | 25 |
+| Train/evaluation batch size | 8 / 16 |
+| Save/evaluation interval | 200 steps |
+| Warm-up | 50 steps |
+| Precision | FP16 on compatible GPUs |
+
+Set the maximum token length based on actual tokenized lengths. The older example used 50 tokens for short windows, which can truncate some input sequences. Choose a supported length appropriate for the input and available GPU memory.
+
+### SLURM execution
+
+For cluster execution, save the training command in a shell script (for example, `slurm_finetune.sh`) preceded by these example SLURM directives and your environment activation. Adjust the GPU partition and resources to your institution's cluster.
+
 ```bash
---use_lora True \
---lora_r 8 \
---lora_alpha 32 \
---lora_dropout 0.05 \
+#!/bin/bash
+#SBATCH --job-name=dnabert2
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=8
+#SBATCH --mem=62G
+#SBATCH --gres=gpu:1
+#SBATCH --output=dnabert2-%j.out
+
+set -euo pipefail
+# Activate your upstream DNABERT-2 environment.
+# Add the training command from above.
+```
+
+Submit the completed script with `sbatch --partition=YOUR_GPU_PARTITION slurm_finetune.sh`. GPU memory, precision modes and optional Triton/FlashAttention acceleration depend on the PyTorch, CUDA and model implementation versions. Follow the upstream installation instructions for acceleration libraries.
+
+For evaluation, the upstream training workflow can write metrics such as accuracy, macro F1, macro precision, macro recall and MCC to an `eval_results.json` file. The standalone logger and logistic regression comparison utility described below accept this evaluation output.
+
+### Parameter-efficient fine-tuning with LoRA
+
+Low-Rank Adaptation (LoRA) provides an alternative to updating every model weight. For upstream versions or forks with PEFT/LoRA support, the originally documented configuration used:
+
+```text
+--use_lora True
+--lora_r 8
+--lora_alpha 32
+--lora_dropout 0.05
 --lora_target_modules "query,value"
 ```
- 
-### Evaluation Metrics
- 
-After training, the model is evaluated on `test.csv`. Metrics are saved to `output/dnabert2/results/<run_name>/eval_results.json`:
- 
-- **Accuracy**
-- **F1 Score** (macro-averaged)
-- **Matthews Correlation Coefficient (MCC)**
-- **Precision** (macro-averaged)
-- **Recall** (macro-averaged)
----
- 
-## Motif Injection Analysis
- 
-> **If you use the motif injection analysis in your work, please cite:**
-> Qureshi et al., *Heterogeneous epigenetic variation converges on splicing dysregulation in opioid addiction*, medRxiv (2025). https://doi.org/10.64898/2025.12.20.25342745
- 
-`run_motif_injection.py` probes model sensitivity to specific short DNA sequences by injecting motifs into test sequences and measuring how often the predicted class flips.
- 
-**What it does:**
- 
-1. Loads a fine-tuned DNABERT-2 model and a test CSV.
-2. Runs inference on all original sequences.
-3. For each motif, replaces a sub-string at a specified position (default: sequence centre) with the motif.
-4. Runs inference on each modified sequence.
-5. Reports per-motif **flip rates** in both directions (0→1 and 1→0).
-**Usage:**
- 
+
+These are example settings for a compatible implementation. Confirm that the installed trainer supports the LoRA flags and inspect the model's module names before selecting target layers. Some implementations use fused attention projections instead of separate query and value modules. Use a separate environment for the upstream or adapter workflow.
+
+The standalone motif injection script can score a LoRA-adapted classifier once it has been exported as a compatible, complete Hugging Face classification model.
+
+## Motif injection with an existing classifier
+
+The [`run_motif_injection.py`](run_motif_injection.py) utility probes model sensitivity to short DNA sequences. It predicts every original sequence, substitutes each motif at a specified position and scores the modified sequences with the same model.
+
+Use a headered CSV containing `sequence,label` and a compatible Hugging Face sequence-classification model directory.
+
 ```bash
 python run_motif_injection.py \
-    --input_csv     data/test.csv \
-    --model_path    output/dnabert2 \
-    --output_csv    results/motif_results.csv \
-    --motifs        ATCG,GCTA,TTAA \
-    --motif_position 25     # optional; defaults to sequence centre
+    --input_csv /path/to/test.csv \
+    --model_path /path/to/hf_classifier \
+    --output_csv /path/to/motif_results.csv \
+    --motifs ATCG,GCTA,TTAA \
+    --motif_position 25
 ```
- 
-**Outputs:**
- 
-| File | Contents |
-|---|---|
-| `results/motif_results.csv` | Per-sequence predictions for original and all motif-modified sequences |
-| `results/motif_results_flip_stats.csv` | Per-motif flip-rate summary (counts + rates for 0→1 and 1→0) |
- 
-**Flip-rate summary columns:**
- 
-| Column | Description |
-|---|---|
-| `Motif` | The injected motif string |
-| `Total_1s` / `Total_0s` | Sequences originally predicted as class 1 / 0 |
-| `Flips_1_to_0` / `Flips_0_to_1` | Count of label changes after injection |
-| `FlipRate_1_to_0` / `FlipRate_0_to_1` | Fraction of sequences that flipped |
- 
-A high `FlipRate_1_to_0` for a given motif suggests the model associates that motif strongly with class 0 — biologically interpretable as a regulatory signal or binding site.
- 
----
- 
-## Logistic Regression Baselines
- 
-`run_logistic_baseline.py` trains classical logistic regression models using k-mer frequency vectors and GC content as features, providing a principled baseline to contextualise DNABERT-2 performance.
- 
-**Feature set:**
- 
-- **k-mer relative frequencies** — each sequence is represented as a vector of normalised k-mer counts. Multiple values of k can be combined (default: 3-mer, 4-mer, 6-mer).
-- **GC content** — the fraction of G/C nucleotides in the sequence (single scalar).
-Two model variants are evaluated: raw features and z-score scaled features. If a DNABERT-2 `eval_results.json` is provided, it is included in the comparison table automatically.
- 
-**Usage:**
- 
+
+Omit `--motif_position` to use a centered substitution. Set `--batch_size` to control inference batch size (default 32). The script writes the original sequence, true label, original predicted class and modified predictions to `motif_results.csv`. A companion `motif_results_flip_stats.csv` reports the directional flips for each motif.
+
+| Flip-summary column | Description |
+| --- | --- |
+| `Motif` | The substituted DNA string |
+| `Total_1s`, `Total_0s` | Number of successfully scored sequences originally predicted as class 1 or 0 |
+| `Flips_1_to_0`, `Flips_0_to_1` | Counts of original calls changing class |
+| `FlipRate_1_to_0`, `FlipRate_0_to_1` | Directional proportion of original class calls that flip |
+
+Check the original call counts when interpreting flip rates: the standalone script reports zero when a direction has no eligible original calls. An increased flip rate suggests that a motif alters the classifier's predictions. It is a model-based hypothesis rather than proof of regulatory activity.
+
+This utility expects a compatible Hugging Face classifier and tokenizer. Users who have only genomic regions or sequences, and do not yet have a task-specific classifier, can use the integrated Python workflow described below.
+
+## Integrated light fine-tuning and motif injection
+
+The standalone motif injection tool assumes that a task-specific classifier already exists. The [integrated Python application](light-finetuning-motif-injection/README.md) provides a direct alternative: supply two groups of DNA sequences, let the application adapt the pretrained DNABERT-2 backbone to the classification task, and use the resulting model for motif injection. No previously fine-tuned classifier is required.
+
+The default is one epoch of full-layer fine-tuning, with a configurable maximum number of epochs. The application can optionally benchmark the classifier against frozen DNABERT-2 embeddings and a canonical 4-mer logistic regression model.
+
+| Stage | Description |
+| --- | --- |
+| Prepare | Extract centered sequences from BED and FASTA inputs, perform quality control and reserve held-out data. |
+| Fine-tune | Adapt the pretrained model to the two groups. |
+| Benchmark | Evaluate discrimination on held-out data. |
+| Inject | Score paired original and motif-modified test sequences. |
+| Report | Produce plots, per-sequence results and audit records. |
+
+The integrated application uses its own saved model format. Use its `inject` command to reload models trained with this workflow.
+
+### Install the integrated application
+
+In the repository root, with the Python environment activated, run:
+
 ```bash
-# Basic baseline
+python -m pip install './light-finetuning-motif-injection[model]'
+dnabert2-motif --help
+```
+
+### Prepare input data
+
+#### Genomic regions
+
+Provide a BED file for each group. The first three columns should contain the chromosome, zero-based start and exclusive end, respectively. Additional columns are permitted.
+
+Example `group_a.bed`:
+
+```text
+chr1	100000	100150
+chr1	250000	250420
+```
+
+Example `group_b.bed`:
+
+```text
+chr1	500000	500120
+chr2	750000	750360
+```
+
+Use tab-separated BED files and an uncompressed reference FASTA matching the coordinates of both groups. Declare the assembly with `--genome-build` (e.g., `hg38`, `hg19` or `mm10`). No coordinate conversion is performed.
+
+The workflow uses the midpoint of each interval to extract a fixed-width sequence from the reference genome. The default is 200 bp, irrespective of the original interval length. Invalid coordinates, ambiguous sequences and duplicate sequences are excluded.
+
+Group A is assigned label 1 and group B label 0. Choose group A as the class of interest.
+
+#### Motif panel
+
+Create a tab-separated file named `motifs.tsv`, with the following two columns:
+
+```text
+MotifSequence	Motif
+GCAA	example_1
+ACAG	example_2
+```
+
+Replace these illustrative sequences with the motifs of interest. Each entry specifies one DNA string and a unique motif name. Identical repeated entries are collapsed. Users may also supply length- and composition-matched control motifs to help assess motif specificity.
+
+### Run the integrated workflow
+
+Run the following command from the repository root after activating the environment. Replace the input and output paths with your own.
+
+```bash
+DATA=/path/to/inputs
+RUN=/path/to/results/motif-study
+
+dnabert2-motif run \
+    --group-a "$DATA/group_a.bed" --name-a "Group A" \
+    --group-b "$DATA/group_b.bed" --name-b "Group B" \
+    --reference "$DATA/reference.fa" --genome-build hg38 \
+    --per-class 10000 --dev-per-class 150 --test-per-class 1000 \
+    --epochs 1 --replicates 1 --seed 3729 \
+    --baselines --motifs "$DATA/motifs.tsv" \
+    --out "$RUN"
+```
+
+This command performs the entire workflow, including fitting the optional frozen-embedding and 4-mer regression baselines. Motif injection is performed with the fine-tuned model.
+
+#### Training parameters
+
+| Parameter | Default | Purpose |
+| --- | --- | --- |
+| `--width` | 200 | Sequence length in base pairs |
+| `--per-class` | 10000 | Training sequences per group |
+| `--dev-per-class` | 150 | Validation sequences per group |
+| `--test-per-class` | 1000 | Held-out test sequences per group |
+| `--epochs` | 1 | Maximum number of fine-tuning epochs |
+| `--replicates` | 1 | Number of independently sampled training draws |
+| `--seed` | 3729 | Base seed for reproducibility |
+| `--baselines` | Optional | Include frozen DNABERT-2 and canonical 4-mer logistic regression |
+| `--motif-position` | Centered | Optional zero-based motif substitution position |
+
+The default uses AdamW (peak learning rate 1e-5), batch sizes of 8 for training and 16 for evaluation, and the longer learning-rate schedule used in the one-epoch pilot. Set `--epochs` to change the training limit or `--schedule-epochs` to change the learning-rate horizon. Validation AUROC selects the best epoch.
+
+The defaults require at least 11,150 eligible sequences per group. For smaller datasets, reduce all three quotas, for example `--per-class 500 --dev-per-class 50 --test-per-class 100`.
+
+For repeated training and inference, use `--replicates 25`. Each replicate draws a new balanced training set from the eligible pool while retaining common validation and test panels. Training samples may be reused across replicates, and each draw is without replacement.
+
+For classification alone, omit the motif table or use `--skip-injection`.
+
+#### Starting with existing sequences
+
+The workflow also accepts two FASTA files directly:
+
+```bash
+dnabert2-motif run --format fasta \
+    --group-a "$DATA/group_a.fa" --group-b "$DATA/group_b.fa" \
+    --width 200 --per-class 500 --dev-per-class 50 --test-per-class 100 \
+    --epochs 1 --baselines --motifs "$DATA/motifs.tsv" \
+    --out "${RUN}_fasta"
+```
+
+In this mode, longer sequences are center-cropped and short or ambiguous records are excluded. Exact sequence and reverse-complement duplicates are checked. Use BED mode when genomic interval separation must also be verified.
+
+### Assess classification and motif effects
+
+Open the `report.html` path printed upon completion. The report includes held-out classification results and separate summaries of the effects of each introduced motif.
+
+| Analysis | Output | Interpretation |
+| --- | --- | --- |
+| Classification benchmark | `heldout_curves.pdf`, `metrics_summary.tsv` | ROC and precision–recall curves, AUROC, average precision and other classification metrics |
+| Motif-induced score changes | `motif_effects.pdf`, `motif_by_group.tsv` | Paired change in the predicted score for group A, stratified by the original class |
+| Changes in predicted class | `motif_flips.pdf`, `motif_flip_summary.tsv` | Fraction of original group A predictions that flip to B, and vice versa |
+| Changes in class discrimination | `motif_discrimination.tsv` | Differences between pre- and post-injection classification metrics |
+| Individual sequence effects | `paired.tsv.gz` | Original scores, modified scores, labels, edit positions and score changes for every motif and sequence |
+
+The motif analysis replaces bases at a defined position and preserves the total sequence length. Every motif is evaluated independently using a fresh copy of each original held-out sequence. The same fitted model scores both original and modified sequences.
+
+Positive changes in the group A score indicate that the model has shifted toward predicting group A. A change in the proportion of positive calls can reflect the placement of the classification threshold, so continuous scores and changes in AUROC should also be examined. The scores are model estimates under a balanced classification design and should not be interpreted as calibrated population probabilities.
+
+Motif injection is an *in silico* perturbation of model behavior. The results can motivate biological hypotheses, but do not establish transcription factor binding, regulatory activity or a causal biological effect. The original sequence labels are retained when evaluating post-injection discrimination.
+
+#### Test additional motifs with an existing model
+
+Once the classifier has been fitted, new motif panels can be evaluated without repeating model training.
+
+```bash
+dnabert2-motif inject --out "$RUN" --motifs "$DATA/additional_motifs.tsv"
+```
+
+Individual motifs can also be supplied on the command line:
+
+```bash
+dnabert2-motif inject --out "$RUN" --motif example=GCAA
+```
+
+### Reproducibility and outputs
+
+Input hashes, preprocessing settings, QC exclusions, training draws, random seeds, software information and model checkpoints are recorded. BED mode checks separation of the training, validation and test intervals. Sequence identity checks include reverse complements.
+
+The shared held-out panels allow direct comparison across repeated fits. Variation across replicates describes differences across training draws rather than independent test cohorts.
+
+| Directory under `$RUN` | Contents |
+| --- | --- |
+| `data/` | Input manifest, QC report, split files and seed records |
+| `results/rep_001/fit/` | Fine-tuned checkpoint, training history and held-out predictions |
+| `results/rep_001/motifs_<id>/` | Per-sequence motif effects and flip statistics |
+| `summary/motifs_<id>/` | Combined metrics, figures and offline HTML report |
+
+Keep the manifests and original inputs to reproduce the analysis. Generated sequences and checkpoints may be large or sensitive, so store them outside the Git repository.
+
+For parallel SLURM submissions, resuming completed fits, detailed parameter definitions and synthetic installation tests, see the [complete workflow guide](light-finetuning-motif-injection/README.md).
+
+## Logistic regression baselines
+
+The [`run_logistic_baseline.py`](run_logistic_baseline.py) utility provides classical sequence-classification benchmarks based on k-mer relative frequencies and optional GC content. It evaluates unscaled and z-score-standardized features, with vocabulary learned from training sequences. Supply headered `sequence,label` CSVs.
+
+```bash
 python run_logistic_baseline.py \
-    --train_csv  data/train.csv \
-    --test_csv   data/test.csv  \
-    --output_csv results/baseline_results.csv \
-    --kmers      3,4,6
- 
-# Side-by-side comparison with DNABERT-2
-python run_logistic_baseline.py \
-    --train_csv       data/train.csv \
-    --test_csv        data/test.csv  \
-    --output_csv      results/baseline_results.csv \
-    --dnabert_results output/dnabert2/results/DNABERT2_run/eval_results.json
+    --train_csv data/train.csv --test_csv data/test.csv \
+    --kmers 3,4,6 \
+    --output_csv results/baseline_results.csv
 ```
- 
-**Key arguments:**
- 
-| Argument | Default | Description |
-|---|---|---|
-| `--kmers` | `3,4,6` | Comma-separated k values for feature construction |
-| `--no_gc` | `False` | Exclude GC-content feature |
-| `--C` | `1.0` | Inverse regularisation strength |
-| `--max_iter` | `1000` | Solver iteration limit |
-| `--dnabert_results` | `None` | Path to DNABERT-2 JSON for comparison |
- 
-**Example output:**
- 
-```
-=== Model Comparison ===
-model                                accuracy  f1_macro  precision_macro  recall_macro  matthews_correlation
-LogReg_raw_k3_4_6                       0.712     0.698            0.721         0.698                 0.421
-LogReg_scaled_k3_4_6                    0.731     0.719            0.738         0.719                 0.461
-DNABERT-2 (fine-tuned)                  0.893     0.887            0.901         0.887                 0.786
-```
- 
----
- 
-## Logging Evaluation Results
- 
-`log_eval_results.py` replaces the original `JSON_LOGGER.py` with a more robust version that supports configurable paths, run annotations, and automatic CSV header creation.
- 
-**Usage:**
- 
+
+To compare with an existing DNABERT-2 classifier, add `--dnabert_results /path/to/eval_results.json`. Use the same held-out observations for a fair comparison. The comparison table includes accuracy, macro F1, macro precision, macro recall and Matthews correlation coefficient (MCC).
+
+| Argument | Default | Purpose |
+| --- | --- | --- |
+| `--kmers` | `3,4,6` | Comma-separated k-mer lengths |
+| `--no_gc` | False | Exclude GC-content feature |
+| `--C` | 1.0 | Inverse regularization strength |
+| `--max_iter` | 1000 | Maximum solver iterations |
+| `--dnabert_results` | None | Optional classifier evaluation JSON |
+
+For the original 4-mer baseline, set `--kmers 4`. This standalone utility's features differ from the canonical normalized 4-mer baseline used by the integrated workflow.
+
+## Logging evaluation results
+
+The [`log_eval_results.py`](log_eval_results.py) utility collects evaluation metrics across experiments, replacing the original fixed-path `JSON_LOGGER.py`.
+
 ```bash
 python log_eval_results.py \
-    --json_path  output/dnabert2/results/DNABERT2_run1/eval_results.json \
-    --csv_path   SUMMARY_STATS.csv \
-    --run_name   DNABERT2_run1 \
-    --extra      "epochs=25,lr=3e-5,data=NAc_QTL"
+    --json_path output/dnabert2/results/DNABERT2_run1/eval_results.json \
+    --csv_path SUMMARY_STATS.csv \
+    --run_name DNABERT2_run1 \
+    --extra "epochs=25,lr=3e-5,dataset=example"
 ```
- 
-If `SUMMARY_STATS.csv` does not exist it is created with a header row. Each subsequent call appends one row, making it suitable for tracking many experiments over time. The `--extra` flag lets you annotate any run with arbitrary key=value metadata (data version, hyperparameters, etc.) that becomes additional columns in the CSV.
- 
-This script is called automatically at the end of `slurm_finetune.sh`.
- 
----
- 
+
+The logger creates or appends to the tracking CSV. Keep the same metadata keys across runs to maintain a consistent table.
+
+## License
+
+The repository is distributed under the [MIT license](LICENSE). Pretrained model weights and genome references are governed by their respective terms.
+
 ## Citation
- 
+
 If you use the **motif injection analysis** from this repository, please cite:
- 
+
 ```bibtex
 @article{qureshi2025opioid,
     author  = {Qureshi, Fatir and Apere, Chesna and Okeke, Chidera and
@@ -330,9 +434,9 @@ If you use the **motif injection analysis** from this repository, please cite:
     url     = {https://www.medrxiv.org/content/10.64898/2025.12.20.25342745v1}
 }
 ```
- 
+
 If you use **DNABERT-2** in your work, please also cite:
- 
+
 ```bibtex
 @article{zhou2023dnabert2,
     author  = {Zhou, Zhihan and Ji, Yanrong and Li, Weijian and Dutta, Pratik
